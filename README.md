@@ -6,7 +6,7 @@ There are no images, no textures, no 3D models and no animation in JavaScript. T
 
 ## Watch
 
-Open `index.html` in Chrome. The first start takes up to half a minute, because the browser has to compile almost twelve thousand lines of GLSL. WebKit, the engine of Safari, runs it too. Firefox does not compile it.
+Watch it live at https://mtrxpl.github.io/one-marble-one-shader/ or open `index.html`, best in Chrome on a computer. The first start takes up to half a minute, because the browser has to compile almost twelve thousand lines of GLSL. WebKit, the engine of Safari, runs it too. Firefox does not compile it.
 
 | Key   | What it does                  |
 | ----- | ----------------------------- |
@@ -43,3 +43,7 @@ ffmpeg -i film.mp4 -i ../soundtrack.m4a -c copy film-with-sound.mp4
 ```sh
 python soundtrack.py soundtrack.wav
 ```
+
+## License
+
+[MIT](LICENSE). Two formulas come from others, [THIRD-PARTY.md](THIRD-PARTY.md) names them.
