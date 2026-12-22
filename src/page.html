@@ -1,0 +1,322 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>One marble, one shader</title>
+    <style>
+      body {
+        margin: 0;
+        height: 100vh;
+        display: grid;
+        place-items: center;
+        overflow: hidden;
+        background: #000;
+      }
+
+      canvas {
+        width: min(100vw, 177.78vh);
+        height: min(100vh, 56.25vw);
+      }
+
+      p {
+        position: fixed;
+        inset: auto 0 6vh;
+        margin: 0;
+        text-align: center;
+        color: #a08c70;
+        font:
+          15px/1.6 system-ui,
+          sans-serif;
+        transition: opacity 1.5s;
+      }
+
+      .playing {
+        opacity: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas></canvas>
+    <p>Compiling one shader of almost twelve thousand lines. The first time takes up to half a minute.</p>
+    <script id="film" type="x-shader/x-fragment">
+      FILM
+    </script>
+    <script type="module">
+      const VERTEX =
+        "#version 300 es\nvoid main() { gl_Position = vec4(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0, 0.0, 1.0); }";
+      const DURATION = 59;
+      // second at which each world begins
+      const WORLD_STARTS = [0, 9, 13, 19, 23, 29, 33, 37, 41, 45];
+      const FULL_WIDTH = 1920;
+      const SCALES = [0.36, 0.45, 0.56, 0.7, 0.85, 1];
+      const STILL_SAMPLES = 32;
+      // fewer samples look noisier than the live picture
+      const STILL_READY = 8;
+      const SHUTTER = 0.5 / 60;
+      // a browser that gives up while it compiles finds the work done when it tries again
+      const MOST_LOSSES = 5;
+      const canvas = document.querySelector("canvas");
+      const note = document.querySelector("p");
+
+      function createProgram(gl) {
+        const program = gl.createProgram();
+
+        for (const [type, source] of [
+          [gl.VERTEX_SHADER, VERTEX],
+          [gl.FRAGMENT_SHADER, document.getElementById("film").textContent.trim()],
+        ]) {
+          const shader = gl.createShader(type);
+          gl.shaderSource(shader, source);
+          gl.compileShader(shader);
+          gl.attachShader(program, shader);
+        }
+
+        gl.linkProgram(program);
+
+        return program;
+      }
+
+      async function waitForLink(gl, program) {
+        const parallel = gl.getExtension("KHR_parallel_shader_compile");
+
+        while (parallel && gl.isProgram(program) && !gl.getProgramParameter(program, parallel.COMPLETION_STATUS_KHR)) {
+          await new Promise(requestAnimationFrame);
+        }
+
+        if (!gl.getProgramParameter(program, gl.LINK_STATUS) && gl.isProgram(program)) {
+          console.error(gl.getProgramInfoLog(program));
+
+          throw new Error("This browser does not compile the film. Chrome on a Mac does.");
+        }
+      }
+
+      async function waitForPicture(gl) {
+        const fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+        gl.flush();
+
+        while (gl.isSync(fence) && gl.getSyncParameter(fence, gl.SYNC_STATUS) !== gl.SIGNALED) {
+          await new Promise(requestAnimationFrame);
+        }
+
+        return gl.isSync(fence);
+      }
+
+      async function openStage(gl) {
+        const program = createProgram(gl);
+        await waitForLink(gl, program);
+        gl.useProgram(program);
+        const stage = {
+          resolution: gl.getUniformLocation(program, "uResolution"),
+          time: gl.getUniformLocation(program, "uTime"),
+          sample: gl.getUniformLocation(program, "uSample"),
+          precise: gl.getExtension("EXT_color_buffer_float"),
+          still: gl.createFramebuffer(),
+          picture: null,
+        };
+        gl.viewport(0, 0, 1, 1);
+        gl.uniform2f(stage.resolution, 16, 9);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+        return (await waitForPicture(gl)) ? stage : null;
+      }
+
+      function tell(text) {
+        note.textContent = text;
+        note.classList.remove("playing");
+      }
+
+      function fail(error) {
+        tell(error.message);
+      }
+
+      async function play() {
+        const gl = canvas.getContext("webgl2", { antialias: false, powerPreference: "high-performance" });
+
+        if (!gl) {
+          throw new Error("This film needs WebGL 2.");
+        }
+
+        const sound = new Audio();
+        let stage = null;
+        let losses = 0;
+        let audible = false;
+        let start = 0;
+        let paused = null;
+        let shown = Number(location.hash.slice(1)) || 0;
+        let previous = 0;
+        let refined = 0;
+        let level = 2;
+        let ceiling = SCALES.length - 1;
+        let slow = 0;
+        let fast = 0;
+
+        function filmTime(now) {
+          return paused ?? (((now - start) / 1000) % DURATION) + (now < start ? DURATION : 0);
+        }
+
+        function seek(second) {
+          const wrapped = (second + DURATION) % DURATION;
+          start = performance.now() - wrapped * 1000;
+          paused = paused === null ? null : wrapped;
+          followSound();
+        }
+
+        function followSound() {
+          sound.currentTime = filmTime(performance.now());
+
+          if (audible && paused === null) {
+            sound.play().catch(() => {
+              // the error listener tells what is wrong
+            });
+          } else {
+            sound.pause();
+          }
+        }
+
+        function adapt(interval) {
+          slow = interval > 21 ? slow + 1 : Math.max(slow - 0.25, 0);
+          fast = interval < 18 ? fast + 1 : 0;
+
+          if (slow > 5 && level > 0) {
+            ceiling = level;
+            level -= 1;
+            slow = 0;
+            fast = 0;
+          } else if (fast > (level + 1 < ceiling ? 45 : 240) && level < SCALES.length - 1) {
+            level += 1;
+            fast = 0;
+          }
+        }
+
+        function startStill() {
+          gl.deleteTexture(stage.picture);
+          stage.picture = gl.createTexture();
+          gl.bindTexture(gl.TEXTURE_2D, stage.picture);
+          gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA16F, canvas.width, canvas.height);
+          gl.bindFramebuffer(gl.FRAMEBUFFER, stage.still);
+          gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, stage.picture, 0);
+          gl.blendFunc(gl.CONSTANT_ALPHA, gl.ONE_MINUS_CONSTANT_ALPHA);
+        }
+
+        function refineStill() {
+          if (!stage.precise || refined === STILL_SAMPLES) {
+            return;
+          }
+
+          if (refined === 0) {
+            startStill();
+          }
+
+          refined += 1;
+          gl.bindFramebuffer(gl.FRAMEBUFFER, stage.still);
+          gl.enable(gl.BLEND);
+          gl.blendColor(0, 0, 0, 1 / refined);
+          gl.uniform1i(stage.sample, refined);
+          gl.uniform1f(stage.time, shown + SHUTTER * (((refined * 0.618034) % 1) - 0.5));
+          gl.drawArrays(gl.TRIANGLES, 0, 3);
+          gl.disable(gl.BLEND);
+          gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
+
+          if (refined >= STILL_READY) {
+            gl.blitFramebuffer(0, 0, canvas.width, canvas.height, 0, 0, canvas.width, canvas.height, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+          }
+        }
+
+        function draw(now) {
+          requestAnimationFrame(draw);
+
+          if (!stage) {
+            return;
+          }
+
+          const moment = filmTime(now);
+          const interval = now - previous;
+          const full = Math.round(Math.min(FULL_WIDTH, canvas.clientWidth * devicePixelRatio));
+          previous = now;
+
+          if (paused === null) {
+            adapt(interval);
+          } else if (paused === shown && canvas.width === full) {
+            refineStill();
+
+            return;
+          }
+
+          const width = paused === null ? Math.round(full * SCALES[level]) : full;
+
+          if (canvas.width !== width) {
+            canvas.width = width;
+            canvas.height = Math.round((width * 9) / 16);
+          }
+
+          if (moment < shown) {
+            followSound();
+          }
+
+          shown = moment;
+          refined = 0;
+          gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+          gl.viewport(0, 0, canvas.width, canvas.height);
+          gl.uniform1i(stage.sample, 0);
+          gl.uniform2f(stage.resolution, canvas.width, canvas.height);
+          gl.uniform1f(stage.time, moment);
+          gl.drawArrays(gl.TRIANGLES, 0, 3);
+        }
+
+        async function prepare() {
+          stage = await openStage(gl);
+
+          if (stage) {
+            seek(shown);
+            shown = -1;
+            tell("S turns the sound on, Space pauses and sharpens, arrows seek, 0 to 9 jump from world to world, F fills the screen");
+            setTimeout(() => note.classList.add("playing"), 4000);
+          }
+        }
+
+        addEventListener("keydown", (event) => {
+          const now = performance.now();
+
+          if (event.metaKey || event.ctrlKey || event.altKey) {
+            return;
+          }
+
+          if (event.key === " ") {
+            const moment = filmTime(now);
+            paused = paused === null ? moment : null;
+            start = now - moment * 1000;
+            followSound();
+          } else if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
+            seek(filmTime(now) + (event.key === "ArrowRight" ? 2 : -2));
+          } else if (/^\d$/.test(event.key)) {
+            seek(WORLD_STARTS[Number(event.key)]);
+          } else if (event.key === "s") {
+            audible = !audible;
+            sound.src ||= "soundtrack.m4a";
+            followSound();
+          } else if (event.key === "f") {
+            document.documentElement.requestFullscreen();
+          }
+        });
+        sound.addEventListener("error", () => tell("The sound needs the file soundtrack.m4a next to this page"));
+        canvas.addEventListener("webglcontextlost", (event) => {
+          stage = null;
+          losses += 1;
+
+          if (losses < MOST_LOSSES) {
+            event.preventDefault();
+            tell("The browser gave up on the shader, trying again.");
+          } else {
+            tell("This browser keeps giving up on the film. Chrome on a Mac plays it.");
+          }
+        });
+        canvas.addEventListener("webglcontextrestored", () => prepare().catch(fail));
+        requestAnimationFrame(draw);
+        await prepare();
+      }
+
+      play().catch(fail);
+    </script>
+  </body>
+</html>

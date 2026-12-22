@@ -1,0 +1,13 @@
+{
+  "name": "marble-film-render",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "setup": "npm install && npx playwright-core install chromium",
+    "frame": "node frame.mjs",
+    "film": "node film.mjs"
+  },
+  "dependencies": {
+    "playwright-core": "^1.66.1"
+  }
+}
